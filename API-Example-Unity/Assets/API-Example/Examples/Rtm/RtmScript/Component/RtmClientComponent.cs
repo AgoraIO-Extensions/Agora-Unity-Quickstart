@@ -1,13 +1,9 @@
-﻿#define AGORA_RTC
-#define AGORA_RTM
+﻿#define AGORA_RTM
 
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
-#if AGORA_RTC
-using Agora.Rtc;
-#endif
 using Agora.Rtm;
 
 namespace io.agora.rtm.demo
@@ -20,6 +16,75 @@ namespace io.agora.rtm.demo
         public InputField presenceTimeoutInput;
         public Toggle UseStringUid;
 
+        private bool _showChecks;
+        private string _reconnectTimeout = "0";
+        private bool _ispPolicyEnabled;
+        private string _parameters = "";
+        private string _queryUserId = "";
+        private int _pendingQueries;
+        private Vector2 _checksScroll;
+
+        // Keep the existing scenes/prefabs usable: this optional panel needs no new bindings.
+        void OnGUI()
+        {
+            float width = Mathf.Min(360, Screen.width);
+            GUILayout.BeginArea(new Rect(Screen.width - width, 0, width, _showChecks ? Mathf.Min(480, Screen.height) : 32), GUI.skin.box);
+            _showChecks = GUILayout.Toggle(_showChecks, "RTM 2.3.1 checks");
+            if (_showChecks)
+            {
+                _checksScroll = GUILayout.BeginScrollView(_checksScroll);
+                GUILayout.Label("Set before Init (re-enter scene to change)");
+                bool previousEnabled = GUI.enabled;
+                GUI.enabled = previousEnabled && RtmScene != null && RtmScene.RtmClient == null;
+                GUILayout.Label("reconnectTimeout (seconds; 0 = keep retrying)");
+                _reconnectTimeout = GUILayout.TextField(_reconnectTimeout);
+                _ispPolicyEnabled = GUILayout.Toggle(_ispPolicyEnabled, "ispPolicyEnabled");
+                GUILayout.Label("RtmConfig.parameters (optional JSON)");
+                _parameters = GUILayout.TextArea(_parameters);
+                GUI.enabled = previousEnabled;
+                GUILayout.Label("User ID to query (login first)");
+                _queryUserId = GUILayout.TextField(_queryUserId);
+                GUI.enabled = previousEnabled && RtmScene != null && RtmScene.RtmClient != null;
+                if (GUILayout.Button("GetUserOnlineStatusAsync")) QueryOnlineStatus();
+                GUI.enabled = previousEnabled;
+                GUILayout.Label("Pending queries: " + _pendingQueries + ". Results/events appear in the scene log.");
+                GUILayout.EndScrollView();
+            }
+            GUILayout.EndArea();
+        }
+
+        public async void QueryOnlineStatus()
+        {
+            if (RtmScene == null || RtmScene.RtmClient == null) return;
+            string userId = _queryUserId.Trim();
+            if (userId.Length == 0)
+            {
+                RtmScene.AddMessage("User ID to query is empty", Message.MessageType.Error);
+                return;
+            }
+            var scene = RtmScene;
+            var client = scene.RtmClient;
+            _pendingQueries++;
+            try
+            {
+                var result = await client.GetPresence().GetUserOnlineStatusAsync(userId);
+                // A result from a destroyed/replaced scene must not update its UI.
+                if (scene == null || scene.RtmClient != client) return;
+                if (result.Status.Error)
+                    scene.AddMessage("GetUserOnlineStatus userId:" + userId + " error:" + result.Status.ErrorCode, Message.MessageType.Error);
+                else if (result.Response == null || result.Response.Status == null)
+                    scene.AddMessage("GetUserOnlineStatus userId:" + userId + " missing response", Message.MessageType.Error);
+                else
+                    scene.AddMessage("GetUserOnlineStatus requested:" + userId + " userId:" + result.Response.Status.userId + " online:" + result.Response.Status.online, Message.MessageType.Info);
+            }
+            catch (System.Exception exception)
+            {
+                if (scene != null && scene.RtmClient == client)
+                    scene.AddMessage("GetUserOnlineStatus userId:" + userId + " failed:" + exception.GetType().Name, Message.MessageType.Error);
+            }
+            finally { _pendingQueries--; }
+        }
+
         void Start()
         {
             this.AppIdInput.text = RtmScene.InfoInput.appID;
@@ -31,7 +96,19 @@ namespace io.agora.rtm.demo
         public void OnInit()
         {
             string appId = AppIdInput.text;
-            uint presenceTimeout = uint.Parse(presenceTimeoutInput.text);
+            if (RtmScene.RtmClient != null)
+            {
+                RtmScene.AddMessage("Client already initialized; re-enter the scene to change config", Message.MessageType.Error);
+                return;
+            }
+            uint presenceTimeout;
+            uint reconnectTimeout;
+            if (!uint.TryParse(presenceTimeoutInput.text, out presenceTimeout) ||
+                !uint.TryParse(_reconnectTimeout, out reconnectTimeout))
+            {
+                RtmScene.AddMessage("Timeout must be an unsigned integer in seconds", Message.MessageType.Error);
+                return;
+            }
             string username = UsernameInput.text;
             if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(appId))
             {
@@ -44,6 +121,9 @@ namespace io.agora.rtm.demo
             config.userId = username;
             config.presenceTimeout = presenceTimeout;
             config.useStringUserId = this.UseStringUid.isOn;
+            config.reconnectTimeout = reconnectTimeout;
+            config.ispPolicyEnabled = _ispPolicyEnabled;
+            config.parameters = _parameters;
             IRtmClient rtmClient = null;
             try
             {
@@ -66,6 +146,7 @@ namespace io.agora.rtm.demo
                 rtmClient.OnLockEvent += this.OnLockEvent;
                 rtmClient.OnConnectionStateChanged += this.OnConnectionStateChanged;
                 rtmClient.OnTokenPrivilegeWillExpire += this.OnTokenPrivilegeWillExpire;
+                rtmClient.OnTokenEvent += this.OnTokenEvent;
 
                 RtmScene.AddMessage("RtmClient init success", Message.MessageType.Info);
                 RtmScene.RtmClient = rtmClient;
@@ -101,8 +182,8 @@ namespace io.agora.rtm.demo
 
         public void OnPresenceEvent(PresenceEvent @event)
         {
-            string str = string.Format("OnPresenceEvent: type:{0} channelType:{1} channelName:{2} publisher:{3} timestamp:{4}",
-                @event.type, @event.channelType, @event.channelName, @event.publisher, @event.timestamp);
+            string str = string.Format("OnPresenceEvent: type:{0} channelType:{1} channelName:{2} publisher:{3} timestamp:{4} totalOccupancy:{5}",
+                @event.type, @event.channelType, @event.channelName, @event.publisher, @event.timestamp, @event.totalOccupancy);
             RtmScene.AddMessage(str, Message.MessageType.Info);
         }
 
@@ -173,6 +254,15 @@ namespace io.agora.rtm.demo
         {
             string str1 = string.Format("OnTokenPrivilegeWillExpire channelName {0}", channelName);
             RtmScene.AddMessage(str1, Message.MessageType.Info);
+        }
+
+        public void OnTokenEvent(TokenEvent @event)
+        {
+            var resources = @event.affectedResources;
+            var channels = resources == null ? null : resources.messageChannels;
+            string names = channels == null || channels.channels == null ? "" : string.Join(",", channels.channels);
+            RtmScene.AddMessage(string.Format("OnTokenEvent type:{0} reason:{1} timestamp:{2} messageChannels.count:{3} channels:{4}",
+                @event.eventType, @event.reason, @event.timestamp, channels == null ? 0UL : channels.count, names), Message.MessageType.Info);
         }
 
         private void DisplayRtmMetadata(Agora.Rtm.Metadata data)
