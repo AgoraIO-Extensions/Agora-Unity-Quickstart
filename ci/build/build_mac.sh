@@ -213,6 +213,23 @@ if [ "$Build_Android" == "true" ]; then
     upload_file_and_clear
 fi
 
+# Rehoboam's existing compile parser reads this run's completed uploads.
+set +x
+echo "[Pipeline Center]JOB_RESULT_TEXT START"
+printf 'Unity Demo App version: %s\n' "$SDK_Version"
+printf 'Source SDK: %s\n' "$SDK_Url"
+printf 'Example branch: %s\n' "${agora_unity_quickstart_branch:-${unitydemo_branch:-unknown}}"
+printf 'Example commit: %s\n' "$(git rev-parse HEAD)"
+printf 'RTC: %s; RTM: %s\n' "$RTC" "$RTM"
+printf 'Selected platforms: Android=%s Windows=%s macOS=%s iOS=%s; iOS signing=%s\n' \
+    "$Build_Android" "$Build_Win" "$Build_Mac" "$Build_IOS" "$Build_IOS_SIGN"
+if [ "${#upload_file_array[@]}" -gt 0 ]; then
+    printf '%b\n' "${upload_file_array[@]}"
+else
+    echo "No Demo artifacts uploaded."
+fi
+echo "[Pipeline Center]JOB_RESULT_TEXT END"
+
 upload_file_array_str="${upload_file_array[*]}"
 payload1='{
             "msgtype": "text",
